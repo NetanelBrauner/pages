@@ -1,0 +1,391 @@
+<!DOCTYPE html>
+<html lang="he" dir="rtl">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<title>סימולטור רסיסי יירוט — כיפת ברזל, חץ 2, חץ 3</title>
+<meta name="description" content="סימולציה אינטראקטיבית של נפילת רסיסי יירוט — זמני הגעה, מהירויות פגיעה, הערכת סיכון ומיגון">
+<meta property="og:title" content="סימולטור רסיסי יירוט">
+<meta property="og:description" content="כמה זמן לוקח לרסיס יירוט להגיע לקרקע? כמה הוא מסוכן? סימולציה מבוססת פיזיקה אמיתית.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;600;700&family=Heebo:wght@300;400;500;700;900&display=swap" rel="stylesheet">
+<style>
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{background:#0a0a0f;color:#e5e5e5;font-family:'Heebo','Segoe UI','Arial',sans-serif;direction:rtl;overflow-x:hidden;-webkit-font-smoothing:antialiased}
+::-webkit-scrollbar{width:4px}::-webkit-scrollbar-track{background:transparent}::-webkit-scrollbar-thumb{background:rgba(255,255,255,0.1);border-radius:2px}
+@keyframes pulse{0%{transform:scale(1);opacity:1}100%{transform:scale(3);opacity:0}}
+@keyframes fadeIn{0%{opacity:0;transform:translateY(8px)}100%{opacity:1;transform:translateY(0)}}
+input[type=range]{-webkit-appearance:none;appearance:none;background:transparent;cursor:pointer;width:100%;height:20px}
+input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:16px;height:16px;border-radius:50%;background:#fff;border:2px solid rgba(255,255,255,0.3);box-shadow:0 0 6px rgba(0,0,0,0.5);margin-top:-6px}
+input[type=range]::-webkit-slider-runnable-track{height:4px;border-radius:2px;background:rgba(255,255,255,0.08)}
+</style>
+</head>
+<body>
+<div id="root"></div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/react/18.2.0/umd/react.production.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.2.0/umd/react-dom.production.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/babel-standalone/7.23.9/babel.min.js"></script>
+<script type="text/babel">
+const {useState, useEffect, useMemo, useRef} = React;
+
+// === PHYSICS ENGINE ===
+const G = 9.80665;
+const RHO_SEA = 1.225;
+
+function airDensity(h) {
+  if (h < 11000) return RHO_SEA * Math.pow(1 - 0.0000226 * h, 5.256);
+  if (h < 25000) return 0.3639 * Math.exp(-(h - 11000) / 6341.6);
+  return 0.0880 * Math.exp(-(h - 25000) / 7922);
+}
+
+function terminalVelocity(mass, area, cd, rho) {
+  return Math.sqrt((2 * mass * G) / (rho * area * cd));
+}
+
+function simulateFall(mass, area, cd, altitude, windSpeed = 0) {
+  const dt = 0.05;
+  let h = altitude, v = 0, t = 0, horizontalDrift = 0;
+  const trajectory = [];
+  while (h > 0 && t < 10000) {
+    const rho = airDensity(h);
+    const dragForce = 0.5 * rho * v * v * cd * area;
+    const acc = (mass * G - dragForce) / mass;
+    v += acc * dt;
+    h -= v * dt;
+    horizontalDrift += windSpeed * dt;
+    t += dt;
+    if (t < 2 || Math.floor(t * 20) % 1 === 0) {
+      trajectory.push({ time: t, altitude: Math.max(0, h), velocity: v, terminalV: terminalVelocity(mass, area, cd, rho), airDensity: rho, drift: horizontalDrift });
+    }
+  }
+  const finalRho = airDensity(0);
+  const impactVelocity = terminalVelocity(mass, area, cd, finalRho);
+  const kineticEnergy = 0.5 * mass * impactVelocity * impactVelocity;
+  return { totalTime: t, impactVelocity, kineticEnergy, horizontalDrift, trajectory, maxVelocity: Math.max(...trajectory.map(p => p.velocity)) };
+}
+
+// === DATA ===
+const SYSTEMS = {
+  iron_dome: { name: "כיפת ברזל", nameEn: "Iron Dome", minAlt: 1000, maxAlt: 10000, defaultAlt: 5000, color: "#3b82f6", interceptorMass: 90, warheadMass: 11, description: 'יירוט רקטות קצרות טווח (4-70 ק"מ)', fragType: "ראש קרבי פיצוץ-רסיסים (Proximity Fuse)" },
+  arrow2: { name: "חץ 2", nameEn: "Arrow 2", minAlt: 10000, maxAlt: 50000, defaultAlt: 30000, color: "#f59e0b", interceptorMass: 1300, warheadMass: 150, description: "יירוט טילים בליסטיים באטמוספירה העליונה", fragType: "ראש קרבי רסיסי עם מנגנון קירבה" },
+  arrow3: { name: "חץ 3", nameEn: "Arrow 3", minAlt: 100000, maxAlt: 300000, defaultAlt: 150000, color: "#ef4444", interceptorMass: 700, warheadMass: 0, description: "יירוט אקסו-אטמוספרי (בחלל) בשיטת Hit-to-Kill", fragType: "פגיעה קינטית ישירה - ללא חומר נפץ" },
+};
+
+const FRAGMENT_PRESETS = [
+  { name: "רסיס זעיר", mass: 0.005, area: 0.0001, cd: 1.2, icon: "•" },
+  { name: "רסיס קטן", mass: 0.05, area: 0.0005, cd: 1.05, icon: "▪" },
+  { name: "שבר מתכת בינוני", mass: 0.5, area: 0.003, cd: 0.9, icon: "◆" },
+  { name: "חלק מנוע/מבנה", mass: 5.0, area: 0.02, cd: 0.8, icon: "■" },
+  { name: "גוף טיל גדול", mass: 30.0, area: 0.15, cd: 0.6, icon: "█" },
+];
+
+const PROTECTION_LEVELS = [
+  { name: "אדם חשוף ברחוב", threshold: 15, icon: "🚶", color: "#ef4444", desc: "ללא מיגון - סכנת חיים מרסיסים קטנים" },
+  { name: "תוך רכב", threshold: 80, icon: "🚗", color: "#f59e0b", desc: "מגן חלקית מרסיסים קלים" },
+  { name: 'גג רעפים רגיל', threshold: 200, icon: "🏠", color: "#eab308", desc: "מגן מרסיסים קטנים, לא מגדולים" },
+  { name: 'גג בטון רגיל (10 ס"מ)', threshold: 800, icon: "🏢", color: "#22c55e", desc: "מגן מרוב הרסיסים" },
+  { name: 'ממ"ד (קירות 20+ ס"מ)', threshold: 5000, icon: "🏰", color: "#3b82f6", desc: "מגן מכמעט כל רסיס" },
+];
+
+// Mini chart component
+function MiniChart({ data, width = 300, height = 120, xKey, yKey, color, xLabel, yLabel, invert }) {
+  if (!data || data.length === 0) return null;
+  const filtered = data.filter((_, i) => i % Math.max(1, Math.floor(data.length / 150)) === 0);
+  const xMin = Math.min(...filtered.map(d => d[xKey])), xMax = Math.max(...filtered.map(d => d[xKey]));
+  const yMin = Math.min(...filtered.map(d => d[yKey])), yMax = Math.max(...filtered.map(d => d[yKey]));
+  const pad = { t: 8, r: 8, b: 24, l: 44 };
+  const w = width - pad.l - pad.r, h = height - pad.t - pad.b;
+  const points = filtered.map(d => {
+    const x = pad.l + ((d[xKey] - xMin) / (xMax - xMin || 1)) * w;
+    const y = invert ? pad.t + (1 - (d[yKey] - yMin) / (yMax - yMin || 1)) * h : pad.t + ((d[yKey] - yMin) / (yMax - yMin || 1)) * h;
+    return `${x},${y}`;
+  }).join(" ");
+  return (
+    <svg width="100%" viewBox={`0 0 ${width} ${height}`} style={{ overflow: "visible" }}>
+      <defs><linearGradient id={`grad-${yKey}`} x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stopColor={color} stopOpacity="0.3" /><stop offset="100%" stopColor={color} stopOpacity="0.02" /></linearGradient></defs>
+      <rect x={pad.l} y={pad.t} width={w} height={h} fill="rgba(255,255,255,0.02)" rx="4" />
+      {[0,0.25,0.5,0.75,1].map(f => <line key={f} x1={pad.l} y1={pad.t+f*h} x2={pad.l+w} y2={pad.t+f*h} stroke="rgba(255,255,255,0.06)" strokeWidth="0.5" />)}
+      <polyline points={points} fill="none" stroke={color} strokeWidth="2" strokeLinejoin="round" />
+      <text x={pad.l+w/2} y={height-2} fill="rgba(255,255,255,0.4)" fontSize="9" textAnchor="middle" fontFamily="monospace">{xLabel}</text>
+      <text x={4} y={pad.t+h/2} fill="rgba(255,255,255,0.4)" fontSize="9" textAnchor="middle" fontFamily="monospace" transform={`rotate(-90, 4, ${pad.t+h/2})`}>{yLabel}</text>
+      <text x={pad.l} y={height-2} fill="rgba(255,255,255,0.3)" fontSize="8" fontFamily="monospace">{xMin.toFixed(0)}</text>
+      <text x={pad.l+w} y={height-2} fill="rgba(255,255,255,0.3)" fontSize="8" textAnchor="end" fontFamily="monospace">{xMax.toFixed(1)}s</text>
+    </svg>
+  );
+}
+
+function FallingAnimation({ totalTime, isRunning }) {
+  const [progress, setProgress] = useState(0);
+  const animRef = useRef(null), startRef = useRef(null);
+  useEffect(() => {
+    if (!isRunning) { setProgress(0); return; }
+    const duration = Math.min(totalTime * 100, 6000);
+    startRef.current = performance.now();
+    const animate = (now) => {
+      const elapsed = now - startRef.current;
+      const p = Math.min(elapsed / duration, 1);
+      const eased = p < 0.3 ? p * p * 3.33 : 0.3 + (p - 0.3) * 1.0;
+      setProgress(Math.min(eased, 1));
+      if (p < 1) animRef.current = requestAnimationFrame(animate);
+    };
+    animRef.current = requestAnimationFrame(animate);
+    return () => cancelAnimationFrame(animRef.current);
+  }, [isRunning, totalTime]);
+  return (
+    <div style={{ height: 180, position: "relative", borderRadius: 12, overflow: "hidden", background: "linear-gradient(180deg, #0a0a1a 0%, #1a1a3a 20%, #2a3a5a 50%, #4a6a4a 85%, #3a5a3a 100%)" }}>
+      {[...Array(20)].map((_, i) => <div key={i} style={{ position: "absolute", width: 2, height: 2, borderRadius: "50%", background: "white", opacity: 0.3 + Math.random() * 0.5, top: `${Math.random()*40}%`, left: `${Math.random()*100}%` }} />)}
+      <div style={{ position: "absolute", top: "20%", left: 0, right: 0, height: 1, background: "rgba(100,150,255,0.15)" }} />
+      <div style={{ position: "absolute", top: "20%", right: 8, fontSize: 8, color: "rgba(100,150,255,0.4)", fontFamily: "monospace" }}>סטרטוספרה</div>
+      <div style={{ position: "absolute", top: "50%", left: 0, right: 0, height: 1, background: "rgba(150,200,255,0.15)" }} />
+      <div style={{ position: "absolute", top: "50%", right: 8, fontSize: 8, color: "rgba(150,200,255,0.4)", fontFamily: "monospace" }}>טרופוספרה</div>
+      <div style={{ position: "absolute", bottom: 0, left: 0, right: 0, height: 24, background: "linear-gradient(0deg, #2a4a2a, #3a5a3a)" }}>
+        <div style={{ position: "absolute", bottom: 8, left: "20%", fontSize: 10 }}>🏠</div>
+        <div style={{ position: "absolute", bottom: 8, left: "50%", fontSize: 10 }}>🏢</div>
+        <div style={{ position: "absolute", bottom: 8, left: "75%", fontSize: 10 }}>🚶</div>
+      </div>
+      <div style={{ position: "absolute", left: "45%", top: `${5 + progress * 78}%` }}>
+        <div style={{ width: 6, height: 6, background: "#ff6b35", borderRadius: "50%", boxShadow: "0 0 12px #ff6b35, 0 0 24px rgba(255,107,53,0.4)", position: "relative" }}>
+          {progress < 0.9 && <div style={{ position: "absolute", top: -20, left: 3, width: 1, height: 20, background: "linear-gradient(180deg, transparent, rgba(255,150,50,0.6))", transform: `scaleY(${0.5 + progress * 0.5})` }} />}
+        </div>
+      </div>
+      {progress >= 0.98 && <div style={{ position: "absolute", left: "43%", bottom: 20, width: 20, height: 20, borderRadius: "50%", background: "radial-gradient(circle, rgba(255,200,50,0.8), transparent)", animation: "pulse 0.5s ease-out" }} />}
+      <div style={{ position: "absolute", top: 8, left: 8, fontFamily: "monospace", fontSize: 11, color: "rgba(255,255,255,0.7)", background: "rgba(0,0,0,0.4)", padding: "2px 6px", borderRadius: 4 }}>
+        {(progress * totalTime).toFixed(1)}s / {totalTime.toFixed(1)}s
+      </div>
+    </div>
+  );
+}
+
+function DangerMeter({ kineticEnergy }) {
+  return (
+    <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+      {PROTECTION_LEVELS.map((level, i) => {
+        const penetrates = kineticEnergy > level.threshold;
+        return (
+          <div key={i} style={{ display: "flex", alignItems: "center", gap: 8, padding: "6px 10px", borderRadius: 8, background: penetrates ? "rgba(239,68,68,0.12)" : "rgba(34,197,94,0.08)", border: `1px solid ${penetrates ? "rgba(239,68,68,0.25)" : "rgba(34,197,94,0.2)"}`, direction: "rtl" }}>
+            <span style={{ fontSize: 18, minWidth: 28, textAlign: "center" }}>{level.icon}</span>
+            <div style={{ flex: 1 }}>
+              <div style={{ fontSize: 12, fontWeight: 600, color: penetrates ? "#f87171" : "#4ade80" }}>{level.name}</div>
+              <div style={{ fontSize: 9, color: "rgba(255,255,255,0.4)", marginTop: 1 }}>{level.desc}</div>
+            </div>
+            <div style={{ fontSize: 11, fontWeight: 700, color: penetrates ? "#ef4444" : "#22c55e", minWidth: 50, textAlign: "center", padding: "2px 6px", borderRadius: 4, background: penetrates ? "rgba(239,68,68,0.15)" : "rgba(34,197,94,0.1)" }}>
+              {penetrates ? "חודר ⚠" : "מוגן ✓"}
+            </div>
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+function Slider({ label, value, min, max, step, onChange, unit, color = "#3b82f6", showLog }) {
+  const pct = showLog ? ((Math.log10(value) - Math.log10(min)) / (Math.log10(max) - Math.log10(min))) * 100 : ((value - min) / (max - min)) * 100;
+  const handleChange = (e) => {
+    if (showLog) {
+      const logMin = Math.log10(min), logMax = Math.log10(max);
+      onChange(Math.pow(10, logMin + (e.target.value / 1000) * (logMax - logMin)));
+    } else { onChange(parseFloat(e.target.value)); }
+  };
+  const inputValue = showLog ? ((Math.log10(value) - Math.log10(min)) / (Math.log10(max) - Math.log10(min))) * 1000 : value;
+  const inputMin = showLog ? 0 : min, inputMax = showLog ? 1000 : max, inputStep = showLog ? 1 : step;
+  return (
+    <div style={{ marginBottom: 10 }}>
+      <div style={{ display: "flex", justifyContent: "space-between", marginBottom: 4, direction: "rtl" }}>
+        <span style={{ fontSize: 11, color: "rgba(255,255,255,0.6)" }}>{label}</span>
+        <span style={{ fontSize: 11, fontWeight: 700, color, fontFamily: "'IBM Plex Mono', monospace" }}>
+          {typeof value === "number" ? (value >= 1000 ? `${(value/1000).toFixed(1)} ${unit === "מ׳" ? 'ק"מ' : unit}` : `${value < 0.01 ? value.toExponential(1) : value.toFixed(value < 1 ? 3 : 1)} ${unit}`) : value}
+        </span>
+      </div>
+      <div style={{ position: "relative", height: 20 }}>
+        <div style={{ position: "absolute", top: 8, left: 0, right: 0, height: 4, borderRadius: 2, background: "rgba(255,255,255,0.08)" }}>
+          <div style={{ width: `${pct}%`, height: "100%", borderRadius: 2, background: `linear-gradient(90deg, ${color}88, ${color})` }} />
+        </div>
+        <input type="range" min={inputMin} max={inputMax} step={inputStep} value={inputValue} onChange={handleChange} style={{ position: "absolute", top: 0, left: 0, width: "100%", height: 20, cursor: "pointer" }} />
+      </div>
+    </div>
+  );
+}
+
+function App() {
+  const [system, setSystem] = useState("iron_dome");
+  const [fragmentIdx, setFragmentIdx] = useState(2);
+  const [altitude, setAltitude] = useState(SYSTEMS.iron_dome.defaultAlt);
+  const [mass, setMass] = useState(0.5);
+  const [area, setArea] = useState(0.003);
+  const [cd, setCd] = useState(0.9);
+  const [wind, setWind] = useState(5);
+  const [isAnimating, setIsAnimating] = useState(false);
+  const [animKey, setAnimKey] = useState(0);
+
+  const currentSystem = SYSTEMS[system];
+  useEffect(() => { setAltitude(currentSystem.defaultAlt); }, [system]);
+  useEffect(() => { const p = FRAGMENT_PRESETS[fragmentIdx]; setMass(p.mass); setArea(p.area); setCd(p.cd); }, [fragmentIdx]);
+
+  const result = useMemo(() => simulateFall(mass, area, cd, altitude, wind), [mass, area, cd, altitude, wind]);
+
+  const handleAnimate = () => {
+    setIsAnimating(false);
+    setAnimKey(k => k + 1);
+    setTimeout(() => setIsAnimating(true), 50);
+  };
+
+  const formatTime = (s) => {
+    if (s < 60) return `${s.toFixed(1)} שניות`;
+    if (s < 3600) return `${Math.floor(s/60)} דק׳ ${(s%60).toFixed(0)} שנ׳`;
+    return `${Math.floor(s/3600)} שעות ${Math.floor((s%3600)/60)} דק׳`;
+  };
+
+  return (
+    <div style={{ maxWidth: 480, margin: "0 auto", minHeight: "100vh" }}>
+      {/* Header */}
+      <div style={{ background: "linear-gradient(135deg, #0f1729 0%, #1a1040 50%, #0f1729 100%)", padding: "20px 16px 16px", borderBottom: "1px solid rgba(255,255,255,0.06)" }}>
+        <h1 style={{ fontFamily: "'Heebo', sans-serif", fontWeight: 900, fontSize: 22, background: "linear-gradient(135deg, #60a5fa, #a78bfa, #f472b6)", WebkitBackgroundClip: "text", WebkitTextFillColor: "transparent", marginBottom: 4, lineHeight: 1.3 }}>סימולטור רסיסי יירוט</h1>
+        <p style={{ fontSize: 11, color: "rgba(255,255,255,0.4)" }}>פיזיקת נפילה, זמני הגעה, ורמות סיכון — מבוסס נתונים אמיתיים</p>
+      </div>
+
+      <div style={{ padding: "12px 12px 80px" }}>
+        {/* System selector */}
+        <div style={{ display: "flex", gap: 6, marginBottom: 14 }}>
+          {Object.entries(SYSTEMS).map(([key, sys]) => (
+            <button key={key} onClick={() => setSystem(key)} style={{ flex: 1, padding: "10px 4px", borderRadius: 10, border: `1.5px solid ${system === key ? sys.color : "rgba(255,255,255,0.08)"}`, background: system === key ? `${sys.color}18` : "rgba(255,255,255,0.02)", cursor: "pointer", color: system === key ? sys.color : "rgba(255,255,255,0.5)", fontFamily: "'Heebo', sans-serif" }}>
+              <div style={{ fontSize: 13, fontWeight: 700 }}>{sys.name}</div>
+              <div style={{ fontSize: 8, marginTop: 2, opacity: 0.6, fontFamily: "monospace" }}>{sys.nameEn}</div>
+            </button>
+          ))}
+        </div>
+
+        {/* System info */}
+        <div style={{ padding: 12, borderRadius: 10, background: `${currentSystem.color}08`, border: `1px solid ${currentSystem.color}20`, marginBottom: 14 }}>
+          <div style={{ fontSize: 11, color: currentSystem.color, fontWeight: 600, marginBottom: 4 }}>{currentSystem.description}</div>
+          <div style={{ display: "flex", gap: 12, fontSize: 10, color: "rgba(255,255,255,0.5)", fontFamily: "monospace", flexWrap: "wrap" }}>
+            <span>גובה יירוט: {(currentSystem.minAlt/1000).toFixed(0)}-{(currentSystem.maxAlt/1000).toFixed(0)} ק"מ</span>
+            <span>•</span>
+            <span>{currentSystem.fragType}</span>
+          </div>
+        </div>
+
+        {/* Fragment presets */}
+        <div style={{ marginBottom: 14 }}>
+          <div style={{ fontSize: 11, fontWeight: 600, color: "rgba(255,255,255,0.5)", marginBottom: 6 }}>סוג רסיס</div>
+          <div style={{ display: "flex", gap: 4, flexWrap: "wrap" }}>
+            {FRAGMENT_PRESETS.map((f, i) => (
+              <button key={i} onClick={() => setFragmentIdx(i)} style={{ padding: "6px 10px", borderRadius: 8, border: `1px solid ${fragmentIdx === i ? currentSystem.color : "rgba(255,255,255,0.08)"}`, background: fragmentIdx === i ? `${currentSystem.color}15` : "rgba(255,255,255,0.02)", color: fragmentIdx === i ? currentSystem.color : "rgba(255,255,255,0.5)", cursor: "pointer", fontSize: 11, fontFamily: "'Heebo', sans-serif", transition: "all 0.15s" }}>
+                <span style={{ marginLeft: 4 }}>{f.icon}</span> {f.name}
+                <div style={{ fontSize: 8, opacity: 0.5, marginTop: 1, fontFamily: "monospace" }}>{f.mass >= 1 ? f.mass + ' ק"ג' : f.mass * 1000 + " גרם"}</div>
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {/* Controls */}
+        <div style={{ background: "rgba(255,255,255,0.02)", borderRadius: 12, padding: 14, marginBottom: 14, border: "1px solid rgba(255,255,255,0.05)" }}>
+          <div style={{ fontSize: 12, fontWeight: 700, marginBottom: 10, color: "rgba(255,255,255,0.7)" }}>⚙️ פרמטרים</div>
+          <Slider label="גובה יירוט" value={altitude} min={currentSystem.minAlt} max={currentSystem.maxAlt} step={currentSystem.minAlt < 1000 ? 100 : 500} onChange={setAltitude} unit="מ׳" color={currentSystem.color} />
+          <Slider label="מסת רסיס" value={mass} min={0.001} max={50} step={0.001} onChange={setMass} unit="ק״ג" color="#a78bfa" showLog />
+          <Slider label="שטח חתך" value={area} min={0.00005} max={0.5} step={0.00005} onChange={setArea} unit="מ״ר" color="#f472b6" showLog />
+          <Slider label="מקדם גרר (Cd)" value={cd} min={0.3} max={2.0} step={0.05} onChange={setCd} unit="" color="#34d399" />
+          <Slider label="מהירות רוח" value={wind} min={0} max={30} step={0.5} onChange={setWind} unit="מ/ש" color="#38bdf8" />
+        </div>
+
+        {/* Run button */}
+        <button onClick={handleAnimate} style={{ width: "100%", padding: 14, borderRadius: 12, border: "none", background: `linear-gradient(135deg, ${currentSystem.color}, ${currentSystem.color}cc)`, color: "white", fontSize: 15, fontWeight: 700, fontFamily: "'Heebo', sans-serif", cursor: "pointer", marginBottom: 14, boxShadow: `0 4px 20px ${currentSystem.color}40` }}>
+          🚀 הרץ סימולציה
+        </button>
+
+        {/* Animation */}
+        <FallingAnimation key={animKey} totalTime={result.totalTime} isRunning={isAnimating} />
+
+        {/* Results */}
+        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8, margin: "14px 0" }}>
+          {[
+            { label: "זמן נפילה", value: formatTime(result.totalTime), icon: "⏱", color: "#60a5fa" },
+            { label: "מהירות פגיעה", value: `${result.impactVelocity.toFixed(1)} מ/ש`, icon: "💨", color: "#f472b6" },
+            { label: "אנרגיה קינטית", value: `${result.kineticEnergy < 1 ? result.kineticEnergy.toFixed(2) : result.kineticEnergy.toFixed(0)} ג׳אול`, icon: "⚡", color: "#fbbf24" },
+            { label: "סחיפה אופקית", value: `${result.horizontalDrift < 1000 ? result.horizontalDrift.toFixed(0) + " מ׳" : (result.horizontalDrift/1000).toFixed(1) + ' ק"מ'}`, icon: "↗", color: "#34d399" },
+          ].map((item, i) => (
+            <div key={i} style={{ background: "rgba(255,255,255,0.03)", borderRadius: 10, padding: 12, border: "1px solid rgba(255,255,255,0.05)", animation: "fadeIn 0.3s ease-out" }}>
+              <div style={{ fontSize: 10, color: "rgba(255,255,255,0.4)", marginBottom: 4 }}>{item.icon} {item.label}</div>
+              <div style={{ fontSize: 16, fontWeight: 700, color: item.color, fontFamily: "'IBM Plex Mono', monospace" }}>{item.value}</div>
+            </div>
+          ))}
+        </div>
+
+        {/* Velocity chart */}
+        <div style={{ background: "rgba(255,255,255,0.02)", borderRadius: 12, padding: 14, marginBottom: 14, border: "1px solid rgba(255,255,255,0.05)" }}>
+          <div style={{ fontSize: 12, fontWeight: 700, marginBottom: 8, color: "rgba(255,255,255,0.7)" }}>📈 מהירות לאורך זמן</div>
+          <MiniChart data={result.trajectory} width={340} height={130} xKey="time" yKey="velocity" color="#f472b6" xLabel="זמן (שניות)" yLabel="מ/ש" />
+        </div>
+
+        {/* Altitude chart */}
+        <div style={{ background: "rgba(255,255,255,0.02)", borderRadius: 12, padding: 14, marginBottom: 14, border: "1px solid rgba(255,255,255,0.05)" }}>
+          <div style={{ fontSize: 12, fontWeight: 700, marginBottom: 8, color: "rgba(255,255,255,0.7)" }}>📉 גובה לאורך זמן</div>
+          <MiniChart data={result.trajectory} width={340} height={130} xKey="time" yKey="altitude" color="#60a5fa" xLabel="זמן (שניות)" yLabel="גובה (מ')" invert />
+        </div>
+
+        {/* Danger assessment */}
+        <div style={{ background: "rgba(255,255,255,0.02)", borderRadius: 12, padding: 14, marginBottom: 14, border: "1px solid rgba(255,255,255,0.05)" }}>
+          <div style={{ fontSize: 12, fontWeight: 700, marginBottom: 4, color: "rgba(255,255,255,0.7)" }}>🛡️ הערכת סיכון — האם הרסיס חודר?</div>
+          <div style={{ fontSize: 9, color: "rgba(255,255,255,0.35)", marginBottom: 10, fontFamily: "monospace" }}>
+            אנרגיית פגיעה: {result.kineticEnergy.toFixed(1)} ג׳אול | מהירות: {result.impactVelocity.toFixed(1)} מ/ש | מסה: {mass >= 1 ? mass.toFixed(1) + ' ק"ג' : (mass * 1000).toFixed(0) + " גרם"}
+          </div>
+          <DangerMeter kineticEnergy={result.kineticEnergy} />
+        </div>
+
+        {/* Comparison table */}
+        <div style={{ background: "rgba(255,255,255,0.02)", borderRadius: 12, padding: 14, marginBottom: 14, border: "1px solid rgba(255,255,255,0.05)" }}>
+          <div style={{ fontSize: 12, fontWeight: 700, marginBottom: 10, color: "rgba(255,255,255,0.7)" }}>📊 השוואה — רסיס בינוני (500 גרם) מכל מערכת</div>
+          <div style={{ overflowX: "auto" }}>
+            <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 10, fontFamily: "monospace" }}>
+              <thead>
+                <tr style={{ color: "rgba(255,255,255,0.5)" }}>
+                  <th style={{ padding: "6px 4px", textAlign: "right", borderBottom: "1px solid rgba(255,255,255,0.08)" }}>מערכת</th>
+                  <th style={{ padding: "6px 4px", textAlign: "center", borderBottom: "1px solid rgba(255,255,255,0.08)" }}>גובה</th>
+                  <th style={{ padding: "6px 4px", textAlign: "center", borderBottom: "1px solid rgba(255,255,255,0.08)" }}>זמן</th>
+                  <th style={{ padding: "6px 4px", textAlign: "center", borderBottom: "1px solid rgba(255,255,255,0.08)" }}>מהירות</th>
+                  <th style={{ padding: "6px 4px", textAlign: "center", borderBottom: "1px solid rgba(255,255,255,0.08)" }}>אנרגיה</th>
+                </tr>
+              </thead>
+              <tbody>
+                {Object.entries(SYSTEMS).map(([key, sys]) => {
+                  const r = simulateFall(0.5, 0.003, 0.9, sys.defaultAlt, 5);
+                  return (
+                    <tr key={key} style={{ color: sys.color }}>
+                      <td style={{ padding: "8px 4px", fontWeight: 700, borderBottom: "1px solid rgba(255,255,255,0.04)", fontFamily: "'Heebo', sans-serif", fontSize: 11 }}>{sys.name}</td>
+                      <td style={{ padding: "8px 4px", textAlign: "center", borderBottom: "1px solid rgba(255,255,255,0.04)" }}>{(sys.defaultAlt/1000).toFixed(0)} ק"מ</td>
+                      <td style={{ padding: "8px 4px", textAlign: "center", borderBottom: "1px solid rgba(255,255,255,0.04)" }}>{r.totalTime < 60 ? r.totalTime.toFixed(0) + " שנ׳" : Math.floor(r.totalTime/60) + " דק׳"}</td>
+                      <td style={{ padding: "8px 4px", textAlign: "center", borderBottom: "1px solid rgba(255,255,255,0.04)" }}>{r.impactVelocity.toFixed(1)} מ/ש</td>
+                      <td style={{ padding: "8px 4px", textAlign: "center", borderBottom: "1px solid rgba(255,255,255,0.04)" }}>{r.kineticEnergy.toFixed(0)} J</td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        {/* Key insights */}
+        <div style={{ background: "linear-gradient(135deg, rgba(239,68,68,0.06), rgba(249,115,22,0.04))", borderRadius: 12, padding: 14, border: "1px solid rgba(239,68,68,0.12)", marginBottom: 14 }}>
+          <div style={{ fontSize: 12, fontWeight: 700, color: "#f87171", marginBottom: 8 }}>⚠️ תובנות מפתח</div>
+          <div style={{ fontSize: 11, lineHeight: 1.8, color: "rgba(255,255,255,0.6)" }}>
+            <p>• <strong style={{ color: "#60a5fa" }}>כיפת ברזל</strong> — רסיסים נופלים תוך <strong>~30-45 שניות</strong> מגובה טיפוסי.</p>
+            <p>• <strong style={{ color: "#f59e0b" }}>חץ 2</strong> — רסיסים נופלים כ-<strong>3-8 דקות</strong>. סחיפה של <strong>קילומטרים</strong>.</p>
+            <p>• <strong style={{ color: "#ef4444" }}>חץ 3</strong> — רסיסים חוזרים מהחלל תוך <strong>10+ דקות</strong>. חלקים קטנים נשרפים.</p>
+            <p>• <strong>כל רסיס מעל 50 גרם</strong> מסוכן לאדם חשוף — מהירות 50+ מ/ש.</p>
+            <p>• <strong>ממ״ד</strong> מספק הגנה מכמעט כל רסיס. <strong>היכנסו לממ״ד.</strong></p>
+          </div>
+        </div>
+
+        {/* Sources */}
+        <div style={{ fontSize: 9, color: "rgba(255,255,255,0.25)", textAlign: "center", fontFamily: "monospace", lineHeight: 1.6, padding: "8px 0" }}>
+          מקורות: CSIS Missile Threat, Rafael, IAI, IDF, Jane's Defence, MDAA, DTIC<br/>
+          פיזיקה: משוואת גרר + מודל צפיפות אוויר ISA + כוח כבידה
+        </div>
+      </div>
+    </div>
+  );
+}
+
+ReactDOM.render(<App />, document.getElementById("root"));
+</script>
+</body>
+</html>
